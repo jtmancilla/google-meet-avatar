@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import time
 from collections import deque
 from datetime import datetime
 
@@ -98,6 +99,55 @@ Formato de salida (Markdown, sin encabezado de documento — solo estas seccione
 Si una sección queda vacía, escribe "- (ninguna)"."""
 
 SUMMARY_INSTRUCTIONS = os.getenv("SUMMARY_INSTRUCTIONS", DEFAULT_SUMMARY_INSTRUCTIONS)
+
+
+# Diagnostico de audio (opcional): con AVATAR_DEBUG_AUDIO=true el worker registra
+# cada 10 s el nivel del audio que llega de la reunion y cada transcripcion final.
+# Sirve para distinguir "la reunion entrega silencio" de "el STT no transcribe".
+# OJO: escribe en los logs lo que se dice en la reunion; dejar apagado en uso normal.
+DEBUG_AUDIO = os.getenv("AVATAR_DEBUG_AUDIO", "false").strip().lower() in ("true", "1", "yes")
+
+
+def install_audio_probe(session: AgentSession) -> None:
+    import numpy as np
+
+    audio_in = session.input.audio
+    original = getattr(audio_in, "_enqueue", None)
+    if original is None:
+        logger.warning("audio probe: la entrada de audio no expone _enqueue; sin diagnostico")
+        return
+
+    stats = {"frames": 0, "peak": 0, "sumsq": 0.0, "samples": 0, "since": time.monotonic()}
+
+    def probed(frame) -> None:
+        try:
+            data = np.frombuffer(frame.data, dtype=np.int16)
+            if data.size:
+                stats["frames"] += 1
+                stats["peak"] = max(stats["peak"], int(np.abs(data.astype(np.int32)).max()))
+                stats["sumsq"] += float(np.square(data.astype(np.float64)).sum())
+                stats["samples"] += data.size
+            now = time.monotonic()
+            if now - stats["since"] >= 10:
+                rms = (stats["sumsq"] / stats["samples"]) ** 0.5 if stats["samples"] else 0.0
+                logger.info(
+                    "AUDIO-PROBE frames=%d rate=%d peak=%d rms=%.0f -> %s",
+                    stats["frames"], frame.sample_rate, stats["peak"], rms,
+                    "SILENCIO" if stats["peak"] < 200 else "hay sonido",
+                )
+                stats.update(frames=0, peak=0, sumsq=0.0, samples=0, since=now)
+        except Exception:
+            logger.exception("audio probe failed")
+        original(frame)
+
+    audio_in._enqueue = probed
+
+    @session.on("user_input_transcribed")
+    def _on_transcript(ev) -> None:
+        if ev.is_final:
+            logger.info("STT-PROBE transcripcion final: %r", ev.transcript)
+
+    logger.info("audio probe instalado (AVATAR_DEBUG_AUDIO=true)")
 
 
 class GatedAgent(Agent):
@@ -291,6 +341,8 @@ async def entrypoint(ctx: JobContext):
         listen_to_meeting_chat=meta.get("listen_to_meeting_chat", True),
     )
     room_options = avatar.room_options()
+    if DEBUG_AUDIO:
+        install_audio_probe(session)
 
     today = datetime.now()
     days = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
