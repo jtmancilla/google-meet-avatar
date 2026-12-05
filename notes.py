@@ -15,6 +15,7 @@ def extract_meet_code(meeting_url: str) -> str:
     Examples:
         "https://meet.google.com/abc-defg-hij" -> "abc-defg-hij"
         "https://us06web.zoom.us/j/12345678901?pwd=x" -> "zoom-12345678901"
+        "https://teams.microsoft.com/meet/1234567890123?p=x" -> "teams-1234567890123"
     """
     url = meeting_url.strip().rstrip("/")
     if "meet.google.com" in url:
@@ -22,6 +23,16 @@ def extract_meet_code(meeting_url: str) -> str:
     m = re.search(r"/j/(\d+)", url)
     if m:
         return f"zoom-{m.group(1)}"
+    if "teams.microsoft.com" in url or "teams.live.com" in url or "teams.cloud.microsoft" in url:
+        # Link corto: .../meet/<id numerico>?p=...
+        m = re.search(r"/meet/(\d+)", url)
+        if m:
+            return f"teams-{m.group(1)}"
+        # Link clasico: .../l/meetup-join/19%3ameeting_<id>%40thread.v2/0?context=...
+        m = re.search(r"meeting_([A-Za-z0-9]+)", url)
+        if m:
+            return f"teams-{m.group(1)[:12]}"
+        return "teams-meeting"
     # fallback: last path segment, sanitized
     tail = url.split("/")[-1].split("?")[0] or "meeting"
     return re.sub(r"[^A-Za-z0-9_-]", "-", tail)

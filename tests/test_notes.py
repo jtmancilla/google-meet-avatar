@@ -22,6 +22,21 @@ class TestExtractMeetCode:
         code = extract_meet_code("https://us06web.zoom.us/j/12345678901?pwd=abc123")
         assert code == "zoom-12345678901"
 
+    def test_teams_short_url(self):
+        code = extract_meet_code("https://teams.microsoft.com/meet/1234567890123?p=AbCdEf")
+        assert code == "teams-1234567890123"
+
+    def test_teams_live_url(self):
+        code = extract_meet_code("https://teams.live.com/meet/9876543210?p=AbCdEf")
+        assert code == "teams-9876543210"
+
+    def test_teams_classic_url(self):
+        url = (
+            "https://teams.microsoft.com/l/meetup-join/"
+            "19%3ameeting_NjQ0YzFhZTItOGQ1%40thread.v2/0?context=%7b%22Tid%22%3a%22x%22%7d"
+        )
+        assert extract_meet_code(url) == "teams-NjQ0YzFhZTIt"
+
     def test_fallback_sanitizes(self):
         code = extract_meet_code("https://teams.live.com/meet/123 456?p=x")
         assert " " not in code and "?" not in code
