@@ -106,6 +106,7 @@ SUMMARY_INSTRUCTIONS = os.getenv("SUMMARY_INSTRUCTIONS", DEFAULT_SUMMARY_INSTRUC
 # Sirve para distinguir "la reunion entrega silencio" de "el STT no transcribe".
 # OJO: escribe en los logs lo que se dice en la reunion; dejar apagado en uso normal.
 DEBUG_AUDIO = os.getenv("AVATAR_DEBUG_AUDIO", "false").strip().lower() in ("true", "1", "yes")
+DEBUG_AUDIO_DUMP_S = int(os.getenv("AVATAR_DEBUG_AUDIO_DUMP_S", "0"))
 
 
 def install_audio_probe(session: AgentSession) -> None:
@@ -119,6 +120,23 @@ def install_audio_probe(session: AgentSession) -> None:
 
     stats = {"frames": 0, "peak": 0, "sumsq": 0.0, "samples": 0, "since": time.monotonic()}
 
+    # Graba los primeros DEBUG_AUDIO_DUMP_S segundos del audio de la reunion para
+    # poder probar el STT fuera de linea con el audio real.
+    import wave
+    from pathlib import Path
+
+    dump = {"wav": None, "left": 0}
+    if DEBUG_AUDIO_DUMP_S > 0:
+        out_dir = Path(SUMMARY_OUTPUT_DIR)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dump_path = out_dir / f"debug-audio-{datetime.now().strftime('%Y%m%d-%H%M%S')}.wav"
+        dump["wav"] = wave.open(str(dump_path), "wb")
+        dump["wav"].setnchannels(1)
+        dump["wav"].setsampwidth(2)
+        dump["wav"].setframerate(16000)
+        dump["left"] = DEBUG_AUDIO_DUMP_S * 16000
+        logger.info("audio probe: grabando %ds de audio en %s", DEBUG_AUDIO_DUMP_S, dump_path)
+
     def probed(frame) -> None:
         try:
             data = np.frombuffer(frame.data, dtype=np.int16)
@@ -127,6 +145,13 @@ def install_audio_probe(session: AgentSession) -> None:
                 stats["peak"] = max(stats["peak"], int(np.abs(data.astype(np.int32)).max()))
                 stats["sumsq"] += float(np.square(data.astype(np.float64)).sum())
                 stats["samples"] += data.size
+            if dump["wav"] is not None:
+                dump["wav"].writeframes(data.tobytes())
+                dump["left"] -= data.size
+                if dump["left"] <= 0:
+                    dump["wav"].close()
+                    dump["wav"] = None
+                    logger.info("audio probe: grabacion de audio terminada")
             now = time.monotonic()
             if now - stats["since"] >= 10:
                 rms = (stats["sumsq"] / stats["samples"]) ** 0.5 if stats["samples"] else 0.0
@@ -174,7 +199,17 @@ class GatedAgent(Agent):
         self._meet_code = meet_code
         self._objective = objective
 
+    async def stt_node(self, audio, model_settings):
+        # Igual que el nodo por defecto; con AVATAR_DEBUG_AUDIO registra cada evento del STT.
+        async for ev in Agent.default.stt_node(self, audio, model_settings):
+            if DEBUG_AUDIO:
+                text = ev.alternatives[0].text if getattr(ev, "alternatives", None) else ""
+                logger.info("STT-EVENT %s %r", getattr(ev.type, "name", ev.type), text)
+            yield ev
+
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        if DEBUG_AUDIO:
+            logger.info("TURN-PROBE turno de usuario: %r", new_message.text_content)
         if not GATE_ENABLED:
             return
 
