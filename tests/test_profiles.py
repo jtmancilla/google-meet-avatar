@@ -63,3 +63,14 @@ def test_resolve_profile_invalid_avatar():
 def test_resolve_profile_invalid_university():
     with pytest.raises(ValueError, match="Universidad 'HARVARD' no valida"):
         resolve_profile("Tony", "HARVARD")
+
+
+def test_resolve_profile_tony_banorte():
+    name, _, voice_id, instructions, aliases = resolve_profile("Tony", "BANORTE")
+    assert name == "Tony"
+    assert voice_id == VOICES["mateo"]
+    assert "Eres Tony" in instructions
+    assert "Banorte" in instructions
+    assert "palabras de cierre" in instructions.lower()
+    assert "{name}" not in instructions
+    assert "Toni" in aliases
